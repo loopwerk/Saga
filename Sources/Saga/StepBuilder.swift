@@ -13,15 +13,18 @@ private func discoverSubfolders(under folder: Path, from files: [(path: Path, re
   )
 }
 
-/// Tags items with their locale and rewrites their output paths for i18n.
-private func applyLocaleToItems(_ items: [AnyItem], locale: SagaLocale, config: I18NConfig, readFolder: Path, outputPrefix: Path) {
+/// Rewrites items' output paths from the folder they were read from to the folder
+/// they are published under.
+///
+/// An item's `relativeDestination` is derived from its source path, so a step whose
+/// output folder differs from its read folder — because of `outputFolder:`, or because
+/// i18n maps the folder name per locale — has to move its items to match the prefix
+/// its list and partitioned writers use.
+private func reanchorItems(_ items: [AnyItem], from readFolder: Path, to outputPrefix: Path) {
   let readPrefix = readFolder.string.isEmpty ? "" : readFolder.string + "/"
   let outputPrefixStr = outputPrefix.string.isEmpty ? "" : outputPrefix.string + "/"
 
   for item in items {
-    item.locale = locale
-
-    // Rewrite relativeDestination: replace the read folder prefix with the output prefix
     let dest = item.relativeDestination.string
     if !readPrefix.isEmpty, dest.hasPrefix(readPrefix) {
       item.relativeDestination = Path(outputPrefixStr + String(dest.dropFirst(readPrefix.count)))
@@ -94,7 +97,7 @@ public class StepBuilder: @unchecked Sendable {
 
   /// Compute the output folder for a given locale and content folder,
   /// using the mapping from ``I18NConfig/localizedOutputFolders``.
-  private func outputFolder(for locale: SagaLocale, contentFolder: Path) -> Path {
+  private func localizedOutputFolder(for locale: SagaLocale, contentFolder: Path) -> Path {
     if let localized = i18nConfig?.localizedOutputFolders[contentFolder.string]?[locale] {
       return Path(localized)
     }
@@ -105,6 +108,7 @@ public class StepBuilder: @unchecked Sendable {
   ///
   /// - Parameters:
   ///   - folder: The folder (relative to `input`) to operate on. If `nil`, it operates on the `input` folder itself.
+  ///   - outputFolder: The folder (relative to `output`) to publish this step's items under. Defaults to `folder`, which is what you want unless the URLs should not match the content tree. Applies to this step only: nested substeps pass their own, the same way ``I18NConfig/localizedOutputFolders`` is keyed per folder. Takes precedence over `localizedOutputFolders` when both name the same folder.
   ///   - metadata: The metadata type used for the pipeline step. Use ``EmptyMetadata`` if you don't need any custom metadata.
   ///   - readers: The readers that will be used by this step.
   ///   - itemProcessor: A function to modify the generated ``Item`` as you see fit.
@@ -119,6 +123,7 @@ public class StepBuilder: @unchecked Sendable {
   @preconcurrency
   public func register<M: Metadata>(
     folder: Path? = nil,
+    outputFolder: Path? = nil,
     metadata: M.Type,
     readers: [Reader] = [],
     itemProcessor: (@Sendable (Item<M>) async -> Void)? = nil,
@@ -142,7 +147,7 @@ public class StepBuilder: @unchecked Sendable {
 
       // Compute output prefixes for all locales so writers can build translation links
       let allPrefixes = i18n.locales.reduce(into: [SagaLocale: Path]()) { into, locale in
-        let localizedFolder = outputFolder(for: locale, contentFolder: effectiveFolder)
+        let localizedFolder = outputFolder ?? localizedOutputFolder(for: locale, contentFolder: effectiveFolder)
         into[locale] = i18n.shouldPrefix(locale: locale) ? Path(locale) + localizedFolder : localizedFolder
       }
 
@@ -156,6 +161,7 @@ public class StepBuilder: @unchecked Sendable {
         localeBuilder.localeOutputPrefixes = allPrefixes
         localeBuilder.register(
           folder: folder,
+          outputFolder: outputFolder,
           metadata: metadata,
           readers: readers,
           itemProcessor: itemProcessor,
@@ -177,12 +183,16 @@ public class StepBuilder: @unchecked Sendable {
     // When locale-scoped, the read folder includes the locale prefix
     let readFolder = locale.map { Path($0) + effectiveFolder } ?? effectiveFolder
 
-    // Compute the output prefix: locale prefix (if needed) + localized folder name
-    let localizedFolder = locale.map { outputFolder(for: $0, contentFolder: effectiveFolder) } ?? effectiveFolder
+    // Compute the output prefix: locale prefix (if needed) + the folder this step
+    // publishes under, which is `outputFolder` if the caller named one, then the
+    // localized folder name, then the folder it reads from.
+    let publishedFolder = outputFolder
+      ?? locale.map { localizedOutputFolder(for: $0, contentFolder: effectiveFolder) }
+      ?? effectiveFolder
     let outputPrefix: Path = if let locale, let i18n = i18nConfig, i18n.shouldPrefix(locale: locale) {
-      Path(locale) + localizedFolder
+      Path(locale) + publishedFolder
     } else {
-      localizedFolder
+      publishedFolder
     }
 
     if let nested {
@@ -244,8 +254,13 @@ public class StepBuilder: @unchecked Sendable {
           cacheKey: "reader-\(locale ?? "")-\(steps.count)"
         )
 
-        if let locale, let i18n = saga.i18nConfig {
-          applyLocaleToItems(items, locale: locale, config: i18n, readFolder: readFolder, outputPrefix: outputPrefix)
+        if let locale {
+          for item in items { item.locale = locale }
+        }
+        // An item's destination comes from its source path, so it only lands under
+        // `outputPrefix` if it is moved there.
+        if outputPrefix != readFolder {
+          reanchorItems(items, from: readFolder, to: outputPrefix)
         }
 
         return items
@@ -488,8 +503,11 @@ public class StepBuilder: @unchecked Sendable {
             guard filter(parentItem) else { continue }
           }
 
-          if let locale, let i18n = saga.i18nConfig {
-            applyLocaleToItems([parentItem], locale: locale, config: i18n, readFolder: readFolder, outputPrefix: outputPrefix)
+          if let locale {
+            parentItem.locale = locale
+          }
+          if outputPrefix != readFolder {
+            reanchorItems([parentItem], from: readFolder, to: outputPrefix)
           }
 
           // Wire children: match by the read path (which includes locale prefix)
