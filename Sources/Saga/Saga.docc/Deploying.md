@@ -5,7 +5,10 @@ Build your site and publish it to a static host.
 
 ## Overview
 
-Saga generates a pure static website: HTML files, and the images, stylesheets and scripts that go with them. There is no server-side component and no runtime requirement — Swift is needed to build your site, not to serve it. That means you can host the result anywhere: GitHub Pages, Netlify, Cloudflare Pages, Vercel, or any plain web server.
+Saga generates a pure static website: HTML files, and the images, stylesheets and scripts that go with them. There is no server-side component and no runtime requirement — Swift is needed to build your site, not to serve it. That means you can host the result anywhere: GitHub Pages, Netlify, Cloudflare Pages, Vercel, statichost.eu, or any plain web server.
+
+
+> Note: In all examples it's assumed that your output folder is set to `deploy` (the default value). Modify the code as needed if you use another output folder.
 
 
 ## Building your site locally
@@ -28,9 +31,9 @@ GitHub Pages can serve straight from a branch, which makes committing your outpu
 try await Saga(input: "content", output: "docs")
 ```
 
-Make sure the `docs` folder isn't in your `.gitignore`, then go to **Settings → Pages → Build and deployment**, set **Source** to **Deploy from a branch**, and pick your branch with the `/docs` folder. From then on, publishing is `saga build` followed by a commit and a push. The tradeoff is that your repository now carries generated files.
+In GitHub go to **Settings → Pages → Build and deployment**, set **Source** to **Deploy from a branch**, and pick your branch with the `/docs` folder. From then on, publishing is `saga build` followed by a commit and a push. The tradeoff is that your repository now carries generated files.
 
-Instead of manually building your site on your own computer, it's more convenient to automatically build and deploy your website whenever you commit changes. Examples for GitHub Pages and Cloudflare Pages are given below.
+Instead of manually building your site on your own computer, it's more convenient to automatically build and deploy your website whenever you commit changes.
 
 
 ## Deploying to GitHub Pages
@@ -84,9 +87,7 @@ jobs:
         uses: actions/deploy-pages@v4
 ```
 
-> Note: You don't need to install `saga` CLI on a build server: `saga build` is a convenience wrapper that runs `swift run`.
-
-The `path` of the upload step has to match the `output` folder you passed to `Saga(input:output:)`.
+> Note: You don't need to install the `saga` CLI on a build server: `saga build` is a convenience wrapper that runs `swift run`.
 
 All three permissions are required: `contents: read` for the checkout, `pages: write` to publish, and `id-token: write` for the deploy action's OIDC token. The `concurrency` group keeps two pushes in quick succession from racing each other to publish.
 
@@ -123,10 +124,10 @@ jobs:
           command: pages deploy deploy --project-name=my-site
 ```
 
-> Note: The second `deploy` in the command is Saga's output folder. If you renamed your output folder, change the command as well.
+> Note: The second `deploy` in the last line is Saga's output folder.
 
 
-## Deploying with Docker
+## Deploying with a Dockerfile
 
 Docker-based hosting deploys whatever a `Dockerfile` produces, which means the image has to contain not just your built site but also a web server to serve it. A multi-stage build keeps the final image small: a Swift stage builds the site, and only the output folder is copied into an nginx stage.
 
@@ -178,4 +179,12 @@ The resulting image serves the site over plain HTTP on port 80. Docker platforms
 
 Since the output folder is nothing but static files, any host will do.
 
-Some hosts can skip building with GitHub Actions entirely since they build your site for you. For example Netlify's build image includes a Swift toolchain, so you can point it at your repository directly. Set the build command to `swift run` and the publish directory to `deploy`, and it'll build and deploy the site when you push your changes. Similarly, [statichost.eu](https://www.statichost.eu/docs/build-config/) builds your repository inside any Docker image you name; point it at a Swift image and it builds and serves the output folder.
+Some hosts can skip building with GitHub Actions entirely since they build your site for you. For example Netlify's build image includes a Swift toolchain, so you can point it at your repository directly. Set the build command to `swift run` and the publish directory to `deploy`, and it'll build and deploy the site when you push your changes.
+
+Similarly, [statichost.eu](https://www.statichost.eu/docs/build-config/) builds your repository inside any Docker image. Point it at a Swift image, give the build command, and it serves the output folder:
+
+```yml
+image: swift:6.1
+command: swift run
+public: deploy
+```
